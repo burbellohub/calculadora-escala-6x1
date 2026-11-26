@@ -11,9 +11,11 @@
   var D9 = ["08:00", "12:00", "13:00", "18:00"]; // 9 h
   var D6 = ["08:00", "12:00", "13:00", "15:00"]; // 6 h
   var D6S = ["08:00", "12:00", "12:15", "14:15"]; // 6 h, intervalo curto
+  var SI = { sem: true, b: ["08:00", "", "", "14:00"] }; // 6 h sem intervalo: só entrada e saída
   var DN = ["21:00", "00:00", "01:00", "05:00"]; // turno que passa da meia-noite: 3 h antes e 4 h depois
   var EXEMPLOS = [
     { nome: "homem, segunda a sexta, 8 h 24 por dia (42 h)", sexo: "h", dias: [D824, D824, D824, D824, D824, null, null] },
+    { nome: "homem, segunda a sexta, das 8h às 14h sem intervalo, só entrada e saída (30 h)", sexo: "h", dias: [SI, SI, SI, SI, SI, null, null] },
     { nome: "mulher, segunda a sexta, 8 h por dia (40 h)", sexo: "m", dias: [D8, D8, D8, D8, D8, null, null] },
     { nome: "homem, 9 h de segunda a quinta e 6 h na sexta (42 h)", sexo: "h", dias: [D9, D9, D9, D9, D6, null, null] },
     { nome: "mulher, terça a sábado, com DSR na segunda e no domingo (42 h)", sexo: "m", dias: [null, D9, D9, D9, D9, D6S, null] },
@@ -27,15 +29,18 @@
   /* ---------- Linhas dos 7 dias ---------- */
   $("#dias").innerHTML = E.NOMES.map(function (nome, i) {
     var batidas = E.BATIDAS.map(function (rot, k) {
-      return '<div><label for="b' + i + k + '">' + rot + '</label><input id="b' + i + k + '" type="text" inputmode="numeric" maxlength="5" placeholder="00:00" autocomplete="off"></div>';
+      return '<div data-k="' + k + '"><label for="b' + i + k + '">' + rot + '</label><input id="b' + i + k + '" type="text" inputmode="numeric" maxlength="5" placeholder="00:00" autocomplete="off"></div>';
     }).join("");
     return '<div class="dia" data-i="' + i + '">' +
       '<div class="cab"><span class="nome">' + nome + '</span>' +
       '<select id="t' + i + '" aria-label="Situação de ' + nome + '"><option value="t">Trabalha</option><option value="d">DSR (descanso)</option></select></div>' +
+      '<label class="sem-int" id="si' + i + '"><input type="checkbox" id="s' + i + '"> Sem intervalo (só entrada e saída)</label>' +
       '<div class="batidas">' + batidas + "</div>" +
       '<div class="rodape-dia"><p class="horas-dia" id="r' + i + '"></p>' +
       '<button type="button" class="btn mini" data-copiar="' + i + '" id="c' + i + '">Replicar para os outros dias</button></div></div>';
   }).join("");
+
+  function semIntervaloDe(i) { return $("#s" + i).checked; }
 
   function batidasDe(i) { return [0, 1, 2, 3].map(function (k) { return $("#b" + i + k).value; }); }
 
@@ -69,13 +74,14 @@
   function textoDia(r, i) {
     var s = "Horas do dia: " + E.formatar(r.porDia[i]);
     if (r.porDiaNoturno[i] > 0) s += " · no período noturno (22h às 5h): " + E.formatar(r.porDiaNoturno[i]) + " · com a hora reduzida o dia conta " + E.formatar(r.porDiaComputado[i]);
+    if (r.semIntervalo[i]) s += " · sem intervalo";
     if (r.viraDia[i]) s += " · passa da meia-noite (termina no dia seguinte)";
     return s;
   }
 
   function ler() {
     return E.NOMES.map(function (_, i) {
-      return { dsr: $("#t" + i).value === "d", batidas: batidasDe(i) };
+      return { dsr: $("#t" + i).value === "d", semIntervalo: semIntervaloDe(i), batidas: batidasDe(i) };
     });
   }
 
@@ -87,7 +93,13 @@
 
     dias.forEach(function (d, i) {
       var linha = document.querySelector('.dia[data-i="' + i + '"]');
-      [0, 1, 2, 3].forEach(function (k) { $("#b" + i + k).disabled = d.dsr; });
+      var sem = !d.dsr && d.semIntervalo;
+      // Sem intervalo: some a 2ª e a 3ª batida; a 1ª vira "Entrada" e a 4ª "Saída". Os valores digitados ficam guardados.
+      [0, 1, 2, 3].forEach(function (k) { $("#b" + i + k).disabled = d.dsr || (sem && (k === 1 || k === 2)); });
+      [1, 2].forEach(function (k) { linha.querySelector('.batidas > [data-k="' + k + '"]').hidden = sem; });
+      linha.querySelector('label[for="b' + i + '0"]').textContent = sem ? "Entrada" : E.BATIDAS[0];
+      linha.querySelector('label[for="b' + i + '3"]').textContent = sem ? "Saída" : E.BATIDAS[3];
+      $("#si" + i).hidden = d.dsr;
       linha.querySelector(".batidas").hidden = d.dsr;
       $("#c" + i).hidden = d.dsr;
       $("#r" + i).textContent = d.dsr ? "DSR: dia de descanso." : r.porDia[i] === null ? "" : textoDia(r, i);
@@ -109,9 +121,22 @@
       html += '<div class="msg ok"><h2>Dentro do limite</h2><p>A escala cabe em ' + esc(E.formatar(E.LIMITE_SEMANA)) + " por semana e tem 2 dias de DSR. Você pode continuar.</p></div>";
       html += '<div class="msg ok"><p>' + esc(textoDomingo(lerExtra(), r.domingoTrabalha)) + "</p></div>";
     }
+    if (tocou) html += htmlAvisos(r);
     $("#painel").innerHTML = html;
     $("#continuar").disabled = r.situacao !== "ok";
     return r;
+  }
+
+  /** Avisos que não bloqueiam (ex.: dia sem intervalo acima de 4 h). Dias com o mesmo aviso aparecem juntos. */
+  function htmlAvisos(r) {
+    if (!r.avisos.length) return "";
+    var grupos = [];
+    r.avisos.forEach(function (a) {
+      var g = grupos.filter(function (x) { return x.texto === a.texto; })[0];
+      if (!g) grupos.push(g = { texto: a.texto, dias: [] });
+      g.dias.push(E.NOMES[a.dia].replace("-feira", ""));
+    });
+    return '<div class="msg aviso"><h2>Atenção</h2><ul>' + grupos.map(function (g) { return "<li>" + esc(g.dias.join(", ") + ": " + g.texto) + "</li>"; }).join("") + "</ul></div>";
   }
 
   /** Frase sobre a regra do domingo, para o painel e para a tela final. */
@@ -175,7 +200,7 @@
     var linhas = dias.map(function (d, i) {
       return d.dsr
         ? '<tr class="dsr"><td>' + E.NOMES[i] + '</td><td>DSR</td><td class="n">—</td></tr>'
-        : "<tr><td>" + E.NOMES[i] + "</td><td>" + d.batidas.map(esc).join(" · ") + (r.viraDia[i] ? " (passa da meia-noite)" : "") + '</td><td class="n">' + esc(E.formatar(r.porDiaComputado[i])) + (r.porDiaNoturno[i] > 0 ? " (relógio " + esc(E.formatar(r.porDia[i])) + ")" : "") + "</td></tr>";
+        : "<tr><td>" + E.NOMES[i] + "</td><td>" + (d.semIntervalo ? esc(d.batidas[0]) + " · " + esc(d.batidas[3]) + " (sem intervalo)" : d.batidas.map(esc).join(" · ")) + (r.viraDia[i] ? " (passa da meia-noite)" : "") + '</td><td class="n">' + esc(E.formatar(r.porDiaComputado[i])) + (r.porDiaNoturno[i] > 0 ? " (relógio " + esc(E.formatar(r.porDia[i])) + ")" : "") + "</td></tr>";
     }).join("");
     var el = $("#final");
     var lei = extra.sexo === "m" ? textoLei() : "";
@@ -184,6 +209,7 @@
       "<p><strong>Jornada: " + esc(E.JORNADAS[extra.jornada]) + "</strong>" + (r.totalNoturnoMin > 0 ? " (período noturno das 22h às 5h contado com a hora reduzida de 52 min 30 s)" : "") + "</p>" +
       "<p>Dentro de " + esc(E.formatar(E.LIMITE_SEMANA)) + " por semana, com 2 dias de DSR. " + esc(textoDomingo(extra, r.domingoTrabalha)) + "</p>" +
       '<table><thead><tr><th>Dia</th><th>Batidas</th><th class="n">Horas contadas</th></tr></thead><tbody>' + linhas + '</tbody><tfoot><tr><td colspan="2">Total da semana</td><td class="n">' + esc(E.formatar(r.totalComputadoMin)) + (r.totalNoturnoMin > 0 ? " (relógio " + esc(E.formatar(r.totalMin)) + ")" : "") + "</td></tr></tfoot></table>" +
+      (r.avisos.length ? '<p class="aviso-final"><strong>Atenção:</strong> dias sem intervalo acima de 4 h de jornada pedem pelo menos 15 min de intervalo (CLT, art. 71, § 1º), mesmo que ele não seja batido no ponto.</p>' : "") +
       lei + '<div class="acoes"><button type="button" class="btn primario" id="imprimir">Imprimir ou salvar em PDF</button></div>';
     el.hidden = false;
     el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -199,6 +225,7 @@
     E.NOMES.forEach(function (_, i) {
       if (i === origem || $("#t" + i).value === "d") return; // não mexe nos dias de DSR
       valores.forEach(function (v, k) { $("#b" + i + k).value = v; });
+      $("#s" + i).checked = semIntervaloDe(origem);
     });
     tocou = true;
     esconderFinal();
@@ -218,9 +245,11 @@
     marcarJornada(ex.jornada || "d");
     ajustarPerguntaDomingo();
     $("#domingo-cada").value = ex.domingo || "";
-    ex.dias.forEach(function (b, i) {
-      $("#t" + i).value = b === null ? "d" : "t";
-      [0, 1, 2, 3].forEach(function (k) { $("#b" + i + k).value = b === null ? "" : b[k]; });
+    ex.dias.forEach(function (d, i) {
+      var b = d && d.b ? d.b : d; // { sem: true, b: [...] } = dia sem intervalo
+      $("#t" + i).value = d === null ? "d" : "t";
+      $("#s" + i).checked = !!(d && d.sem);
+      [0, 1, 2, 3].forEach(function (k) { $("#b" + i + k).value = d === null ? "" : b[k]; });
     });
     esconderFinal();
     mostrar();
@@ -238,7 +267,7 @@
     $("#sexo").value = "";
     marcarJornada("");
     $("#domingo-cada").value = "";
-    E.NOMES.forEach(function (_, i) { $("#t" + i).value = "t"; [0, 1, 2, 3].forEach(function (k) { $("#b" + i + k).value = ""; }); });
+    E.NOMES.forEach(function (_, i) { $("#t" + i).value = "t"; $("#s" + i).checked = false; [0, 1, 2, 3].forEach(function (k) { $("#b" + i + k).value = ""; }); });
     esconderFinal();
     mostrar();
   });

@@ -232,3 +232,80 @@ test("domingo trabalhado sem informar a frequência é erro", () => {
   assert.equal(r.situacao, "erro");
   assert.equal(r.erros[0].campo, "domingo");
 });
+
+// ---------- dia sem intervalo (só entrada e saída) ----------
+
+const semInt = (entrada, saida) => ({ dsr: false, semIntervalo: true, batidas: [entrada, "", "", saida] });
+
+test("dia sem intervalo: horas = saída − entrada, sem pedir a 2ª e a 3ª batida", () => {
+  const d = semInt("08:00", "14:00");
+  const r = av(semana(d, d, d, d, d, folga(), folga()));
+  assert.equal(r.porDia[0], 360);
+  assert.equal(r.semIntervalo[0], true);
+  assert.equal(r.totalMin, 5 * 360);
+  assert.equal(r.situacao, "ok");
+  assert.deepEqual(r.erros, []);
+});
+
+test("dia sem intervalo ignora 2ª e 3ª batida mesmo que tenham lixo digitado", () => {
+  const d = { dsr: false, semIntervalo: true, batidas: ["08:00", "abc", "99:99", "12:00"] };
+  const r = av(semana(d, folga(), folga(), folga(), folga(), folga(), folga()));
+  assert.equal(r.porDia[0], 240);
+  assert.ok(!r.erros.some((e) => e.dia === 0));
+});
+
+test("dia sem intervalo exige entrada e saída", () => {
+  const r = av(semana(semInt("08:00", ""), folga(), folga(), folga(), folga(), folga(), folga()));
+  assert.ok(r.erros.some((e) => e.dia === 0 && /entrada e a saída/.test(e.msg)));
+  assert.equal(r.situacao, "erro");
+});
+
+test("sem intervalo só vale até 6 h: acima disso é erro", () => {
+  const seis = semInt("08:00", "14:00");
+  assert.ok(!av(semana(seis, folga(), folga(), folga(), folga(), folga(), folga())).erros.some((e) => e.dia === 0));
+  const mais = semInt("08:00", "14:01");
+  const r = av(semana(mais, folga(), folga(), folga(), folga(), folga(), folga()));
+  assert.ok(r.erros.some((e) => e.dia === 0 && e.campo === "intervalo" && /sem intervalo/.test(e.msg)));
+  assert.equal(r.situacao, "erro");
+});
+
+test("sem intervalo acima de 4 h até 6 h só avisa (não bloqueia); até 4 h não avisa", () => {
+  const seis = semInt("08:00", "14:00");
+  const r = av(semana(seis, folga(), folga(), folga(), folga(), folga(), folga()));
+  assert.equal(r.avisos.length, 1);
+  assert.equal(r.avisos[0].dia, 0);
+  assert.match(r.avisos[0].texto, /15 min/);
+  assert.ok(!r.erros.some((e) => e.dia === 0));
+
+  const quatro = semInt("08:00", "12:00");
+  assert.deepEqual(av(semana(quatro, folga(), folga(), folga(), folga(), folga(), folga())).avisos, []);
+});
+
+test("dia com intervalo não gera aviso nem sai marcado como sem intervalo", () => {
+  const r = av(semana(oito(), folga(), folga(), folga(), folga(), folga(), folga()));
+  assert.deepEqual(r.avisos, []);
+  assert.equal(r.semIntervalo[0], false);
+});
+
+test("semana mista: dias com e sem intervalo somam juntos no limite de 42 h", () => {
+  // 4 x 9 h com intervalo (36 h) + 1 x 6 h sem intervalo = 42 h
+  const nove = () => dia("08:00", "12:00", "13:00", "18:00");
+  const r = av(semana(nove(), nove(), nove(), nove(), semInt("08:00", "14:00"), folga(), folga()));
+  assert.equal(r.totalComputadoMin, 42 * 60);
+  assert.equal(r.situacao, "ok");
+});
+
+test("sem intervalo passando da meia-noite: 20h às 02h, 4 h noturnas contadas com a hora reduzida", () => {
+  const d = semInt("20:00", "02:00"); // 6 h de relógio; noturnas 22h-02h = 4 h
+  const r = avMista(semana(d, folga(), folga(), folga(), folga(), folga(), folga()));
+  assert.equal(r.porDia[0], 360);
+  assert.equal(r.porDiaNoturno[0], 240);
+  assert.equal(r.viraDia[0], true);
+  assert.equal(r.porDiaComputado[0], 120 + Math.round(240 * 8 / 7));
+  assert.ok(!r.erros.some((e) => e.dia === 0));
+});
+
+test("sem intervalo com saída igual à entrada não fecha (seria 24 h)", () => {
+  const r = av(semana(semInt("08:00", "08:00"), folga(), folga(), folga(), folga(), folga(), folga()));
+  assert.ok(r.erros.some((e) => e.dia === 0 && /não fecham/.test(e.msg)));
+});

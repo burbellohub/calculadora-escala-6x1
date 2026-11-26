@@ -13,6 +13,10 @@
   var LIMITE_SEMANA = 42 * 60;
   var LIMITE_DIA = 10 * 60;
   var DSR_EXIGIDOS = 2;
+  // Dia sem intervalo (só entrada e saída): até 6 h. Acima de 4 h a CLT (art. 71, § 1º) pede ao menos 15 min de
+  // intervalo, então o simulador avisa; acima de 6 h o intervalo é de 1 h (art. 71, caput) e o dia não fecha sem ele.
+  var SEM_INTERVALO_MAX = 6 * 60;
+  var SEM_INTERVALO_AVISO = 4 * 60;
   var DOMINGO = 6;
   // Folga em domingo: mulheres, ao menos 1 a cada 15 dias (2 semanas); homens, ao menos 1 por mês (4 semanas).
   var DOMINGO_LIMITE = { m: 2, h: 4 };
@@ -47,6 +51,17 @@
     return t[3] - t[0] < DIA_MIN ? t : null;
   }
 
+  /**
+   * Dia sem intervalo: só entrada (b[0]) e saída (b[3]). Devolve a mesma linha do tempo de 4 pontos, com a 2ª e a 3ª
+   * batida iguais à saída (trecho de intervalo com duração zero), para o resto do cálculo funcionar igual.
+   * Saída menor ou igual à entrada = passou da meia-noite. Devolve null se o turno passar de 12 h.
+   */
+  function linhaSemIntervalo(b) {
+    var fim = b[3];
+    while (fim <= b[0]) fim += DIA_MIN;
+    return fim - b[0] > TRECHO_MAX ? null : [b[0], fim, fim, fim];
+  }
+
   // Hora noturna: das 22h às 5h cada hora vale 52 min 30 s (CLT, art. 73, § 1º), ou seja, 8/7 do tempo de relógio; fora disso, 60 min.
   var JORNADAS = { d: "Diurna", m: "Mista", n: "Noturna" };
   // Janelas noturnas na linha do tempo do turno (minutos desde 00:00 do dia em que ele começa).
@@ -76,21 +91,25 @@
   }
 
   /**
-   * dias: 7 itens (segunda a domingo) { dsr: boolean, batidas: [4 textos "HH:MM"] }
+   * dias: 7 itens (segunda a domingo) { dsr: boolean, semIntervalo?: boolean, batidas: [4 textos "HH:MM"] }
+   *        semIntervalo: o dia tem só entrada (batidas[0]) e saída (batidas[3]); as outras duas são ignoradas.
    * extra: { sexo: "m" (mulher) | "h" (homem), domingoACada: a cada quantas semanas folga num domingo
    *         (só vale se o domingo for dia de trabalho; 0 = nunca folga) }
-   * Devolve { erros:[{dia, msg}], totalMin, porDia:[minutos|null], dsr, excedeMin, situacao, domingoTrabalha }
+   * Devolve { erros:[{dia, msg}], avisos:[{dia, msg}] (não bloqueiam), totalMin, porDia:[minutos|null], semIntervalo:[bool],
+   *          dsr, excedeMin, situacao, domingoTrabalha }
    * situacao: "erro" (dados incompletos ou fora da regra), "excede" (passa de 42 h) ou "ok".
    */
   function avaliar(dias, extra) {
     extra = extra || {};
     var erros = [];
+    var avisos = [];
     var total = 0; // minutos contados com a hora noturna reduzida: é o que vale para os limites de 10 h por dia e 42 h por semana
     var totalRelogio = 0;
     var totalNoturno = 0;
     var porDia = []; // minutos de relógio
     var porDiaNoturno = []; // minutos de relógio entre 22h e 5h
     var porDiaComputado = []; // minutos com a hora noturna reduzida
+    var semIntervalo = []; // true no dia sem intervalo (só entrada e saída)
     var viraDia = []; // true quando o turno termina depois da meia-noite (dia seguinte)
     var dsr = dias.filter(function (d) { return d.dsr; }).length;
     var jornada = JORNADAS[extra.jornada] ? extra.jornada : "";
@@ -101,19 +120,24 @@
       porDiaNoturno.push(null);
       porDiaComputado.push(null);
       viraDia.push(false);
+      var semInt = !d.dsr && !!d.semIntervalo;
+      semIntervalo.push(semInt);
       if (d.dsr) return;
       var b = (d.batidas || []).map(lerHora);
       while (b.length < 4) b.push(null);
       var nome = NOMES[i];
-      var faltam = b.some(function (x) { return x === null; });
-      if (b.some(function (x) { return x !== null && isNaN(x); })) {
+      var usadas = semInt ? [b[0], b[3]] : b; // sem intervalo, só a entrada e a saída valem
+      var faltam = usadas.some(function (x) { return x === null; });
+      var t = null;
+      if (usadas.some(function (x) { return x !== null && isNaN(x); })) {
         erros.push({ dia: i, msg: nome + ": horário inválido. Use o formato 08:00." });
       } else if (faltam) {
-        erros.push({ dia: i, msg: nome + ": preencha as 4 batidas ou marque como DSR." });
-      } else if (!linhaDoTempo(b)) {
-        erros.push({ dia: i, msg: nome + ": os horários não fecham. Confira a ordem das 4 batidas (1ª, 2ª, 3ª e 4ª, uma depois da outra; passar da meia-noite é aceito) e se nenhum trecho passa de 12 h." });
+        erros.push({ dia: i, msg: nome + (semInt ? ": preencha a entrada e a saída ou marque como DSR." : ": preencha as 4 batidas ou marque como DSR.") });
+      } else if (!(t = semInt ? linhaSemIntervalo(b) : linhaDoTempo(b))) {
+        erros.push({ dia: i, msg: nome + (semInt
+          ? ": os horários não fecham. Confira a entrada e a saída (passar da meia-noite é aceito) e se o turno não passa de 12 h."
+          : ": os horários não fecham. Confira a ordem das 4 batidas (1ª, 2ª, 3ª e 4ª, uma depois da outra; passar da meia-noite é aceito) e se nenhum trecho passa de 12 h.") });
       } else {
-        var t = linhaDoTempo(b);
         var min = (t[1] - t[0]) + (t[3] - t[2]);
         var noturno = minutosNoturnos(t);
         var computado = min - noturno + comHoraReduzida(noturno);
@@ -124,9 +148,14 @@
         totalRelogio += min;
         totalNoturno += noturno;
         var tipoErro = jornada ? erroDaJornada(jornada, min, noturno) : null;
-        if (tipoErro) erros.push({ dia: i, campo: "jornada", msg: nome + ": " + tipoErro });
+        if (semInt && min > SEM_INTERVALO_MAX) erros.push({ dia: i, campo: "intervalo", msg: nome + ": " + formatar(min) + " sem intervalo. Sem intervalo só vale até " + formatar(SEM_INTERVALO_MAX) + " de jornada; acima disso o intervalo mínimo é de 1 hora (CLT, art. 71). Desmarque \"Sem intervalo\" e informe as 4 batidas." });
+        else if (tipoErro) erros.push({ dia: i, campo: "jornada", msg: nome + ": " + tipoErro });
         else if (computado > LIMITE_DIA) erros.push({ dia: i, msg: nome + ": " + formatar(computado) + (noturno ? " (com a hora noturna reduzida)" : "") + " passa do máximo de " + formatar(LIMITE_DIA) + " por dia." });
         else total += computado;
+        if (semInt && min > SEM_INTERVALO_AVISO && min <= SEM_INTERVALO_MAX) {
+          var textoAviso = formatar(min) + " sem intervalo. Acima de 4 h de jornada a CLT (art. 71, § 1º) exige pelo menos 15 min de intervalo; se ele existe mas não é batido no ponto, tudo bem, senão regularize.";
+          avisos.push({ dia: i, texto: textoAviso, msg: nome + ": " + textoAviso });
+        }
       }
     });
 
@@ -149,7 +178,7 @@
     var excede = Math.max(0, total - LIMITE_SEMANA);
     var situacao = erros.length ? "erro" : excede ? "excede" : "ok";
     return {
-      erros: erros, situacao: situacao, dsr: dsr, excedeMin: excede, domingoTrabalha: !dias[DOMINGO].dsr, jornada: jornada,
+      erros: erros, avisos: avisos, semIntervalo: semIntervalo, situacao: situacao, dsr: dsr, excedeMin: excede, domingoTrabalha: !dias[DOMINGO].dsr, jornada: jornada,
       totalMin: totalRelogio, // total de relógio
       totalComputadoMin: total, // total com a hora noturna reduzida (vale para o limite)
       totalNoturnoMin: totalNoturno, // minutos de relógio entre 22h e 5h
@@ -170,5 +199,5 @@
     return null;
   }
 
-  return { NOMES: NOMES, BATIDAS: BATIDAS, JORNADAS: JORNADAS, LIMITE_SEMANA: LIMITE_SEMANA, LIMITE_DIA: LIMITE_DIA, DOMINGO_LIMITE: DOMINGO_LIMITE, lerHora: lerHora, formatar: formatar, avaliar: avaliar };
+  return { NOMES: NOMES, BATIDAS: BATIDAS, JORNADAS: JORNADAS, LIMITE_SEMANA: LIMITE_SEMANA, LIMITE_DIA: LIMITE_DIA, SEM_INTERVALO_MAX: SEM_INTERVALO_MAX, DOMINGO_LIMITE: DOMINGO_LIMITE, lerHora: lerHora, formatar: formatar, avaliar: avaliar };
 });
